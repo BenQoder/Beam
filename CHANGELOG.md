@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 1.6.0 — 2026-11-08
+
+- Added the optional `@benqoder/beam/bootstrap` entry point. A separately built,
+  early module can overlap the WebSocket handshake with application loading
+  when the page opts into eager connection. The standalone entry loads no UI
+  runtime, sends no RPC messages, and changes no markup.
+- The normal client adopts a matching preopened socket and retains its existing
+  token resolution, authentication, action ordering, and reconnection behavior.
+  Invalid or unused sockets are discarded; normal connection remains the
+  fallback. Existing applications do not need to change their setup.
+- Added fixed, data-free bootstrap performance marks and documented integration,
+  lifecycle safeguards, cookie timing, and measurement limits. Performance gains
+  depend on the application and network; this is not a latency guarantee.
+
 ## 1.5.3 — 2026-11-04
 
 - Fixed `window.beam.runtime.version` reporting `1.5.1` in 1.5.2. The runtime

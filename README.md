@@ -204,6 +204,10 @@ export default app;
 import "@benqoder/beam/client";
 ```
 
+For an optional connection-only entry that can overlap the native WebSocket
+handshake with application loading, see [Connection bootstrap](docs/connection-bootstrap.md).
+It remains separate from the full client and preserves normal authentication.
+
 ### 5. Create an Action
 
 ```tsx

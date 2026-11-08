@@ -1,3 +1,4 @@
+import { withBootstrappedSocket } from './connection-bootstrap'
 import { newWebSocketRpcSession, type RpcStub } from 'capnweb'
 import { beamReactivity } from './reactivity'
 import { notifyBehaviorContentChanged } from './behaviors'
@@ -363,7 +364,7 @@ function connect(): Promise<BeamServerStub> {
       }
 
       // Create capnweb RPC session - starts with PublicBeamServer
-      const publicSession = newWebSocketRpcSession<PublicBeamServer>(url)
+      const publicSession = withBootstrappedSocket(url, token, (transport) => newWebSocketRpcSession<PublicBeamServer>(transport))
 
       // Authenticate to get the full BeamServer API
       // This is the capnweb in-band authentication pattern

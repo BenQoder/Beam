@@ -1,6 +1,6 @@
 {
   "name": "@benqoder/beam",
-  "version": "1.5.3",
+  "version": "1.6.0",
   "license": "MIT",
   "type": "module",
   "publishConfig": {
@@ -52,7 +52,11 @@
       "types": "./src/virtual-beam.d.ts"
     },
     "./styles": "./src/beam.css",
-    "./beam.css": "./src/beam.css"
+    "./beam.css": "./src/beam.css",
+    "./bootstrap": {
+      "types": "./dist/bootstrap.d.ts",
+      "import": "./dist/bootstrap.js"
+    }
   },
   "bin": {
     "beam": "./dist/cli.js"
@@ -62,14 +66,15 @@
     "docs/behaviors.md",
     "templates",
     "src/beam.css",
-    "src/virtual-beam.d.ts"
+    "src/virtual-beam.d.ts",
+    "docs/connection-bootstrap.md"
   ],
   "workspaces": [
     "example"
   ],
   "scripts": {
     "prebuild": "node scripts/sync-version.mjs",
-    "build": "tsc",
+    "build": "tsc && node scripts/build-bootstrap.mjs",
     "version": "node scripts/sync-version.mjs && git add src/version.ts",
     "dev": "tsc --watch",
     "test": "vitest run --environment jsdom"

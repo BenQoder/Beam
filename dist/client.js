@@ -1,3 +1,4 @@
+import { withBootstrappedSocket } from './connection-bootstrap';
 import { newWebSocketRpcSession } from 'capnweb';
 import { beamReactivity } from './reactivity';
 import { notifyBehaviorContentChanged } from './behaviors';
@@ -263,7 +264,7 @@ function connect() {
                 throw new Error('No auth token found. Ensure <meta name="beam-token" content="..."> is set.');
             }
             // Create capnweb RPC session - starts with PublicBeamServer
-            const publicSession = newWebSocketRpcSession(url);
+            const publicSession = withBootstrappedSocket(url, token, (transport) => newWebSocketRpcSession(transport));
             // Authenticate to get the full BeamServer API
             // This is the capnweb in-band authentication pattern
             const authenticatedSession = await publicSession.authenticate(token);
