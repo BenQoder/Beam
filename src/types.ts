@@ -415,6 +415,8 @@ export type ActionHandler<TEnv = object> = (
   | ActionResponse
   | string
   | AsyncGenerator<ActionResponse | string | Promise<ActionResponse | string>>
+  // An async wrapper around a streaming action (middleware, tracing) resolves to the stream.
+  | Promise<AsyncGenerator<ActionResponse | string | Promise<ActionResponse | string>>>
 
 /**
  * Factory function to create a session storage adapter.
@@ -459,6 +461,13 @@ export interface BeamConfig<TEnv = object> {
   auth?: AuthResolver<TEnv> // Optional - defaults to null user
   /** Session config - default uses cookie storage, or provide storageFactory for custom storage */
   session?: SessionConfig<TEnv>
+  /**
+   * Set false when the app has no React islands: ctx.island() and
+   * ctx.removeIsland() then throw instead of sending island updates.
+   * Pair with beamPlugin({ islands: false }), which bundles the client without
+   * the islands runtime. @default true
+   */
+  islands?: boolean
 }
 
 /**

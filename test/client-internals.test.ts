@@ -14,7 +14,9 @@ const mockVisit = vi.fn(async () => ({
 }))
 const mockCall = vi.fn()
 const mockRegisterCallback = vi.fn(async () => {})
+const mockPing = vi.fn(async () => true as const)
 const mockAuthenticate = vi.fn(async () => ({
+  ping: mockPing,
   registerCallback: mockRegisterCallback,
   visit: mockVisit,
   call: mockCall,
@@ -1058,5 +1060,37 @@ describe('client internals', () => {
 
     expect(internals.isFormDirty(form)).toBe(true)
     expect(form.hasAttribute('beam-dirty')).toBe(true)
+  })
+})
+
+describe('session keep-alive', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    delete (globalThis as any).__BEAM_DISABLE_AUTO_CONNECT__
+  })
+
+  it('pings a visible session and drops it when the ping goes unanswered', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    document.head.innerHTML = '<meta name="beam-token" content="test-token">'
+    const internals = await loadClientInternals()
+    mockPing.mockClear()
+    mockCall.mockResolvedValueOnce(new ReadableStream({ start(c) { c.close() } }))
+    await internals.api.call('noop', {})
+
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(mockPing).toHaveBeenCalledTimes(1)
+
+    mockPing.mockImplementationOnce(() => new Promise(() => {}))
+    const disconnected = vi.fn()
+    window.addEventListener('beam:disconnected', disconnected)
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(mockPing).toHaveBeenCalledTimes(2)
+    expect(disconnected).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect(disconnected).toHaveBeenCalledTimes(1)
+    window.removeEventListener('beam:disconnected', disconnected)
   })
 })

@@ -344,7 +344,7 @@ export interface BeamRuntimeInfo {
  * }
  * ```
  */
-export type ActionHandler<TEnv = object> = (ctx: BeamContext<TEnv>, data: Record<string, unknown>) => Promise<ActionResponse | string> | ActionResponse | string | AsyncGenerator<ActionResponse | string | Promise<ActionResponse | string>>;
+export type ActionHandler<TEnv = object> = (ctx: BeamContext<TEnv>, data: Record<string, unknown>) => Promise<ActionResponse | string> | ActionResponse | string | AsyncGenerator<ActionResponse | string | Promise<ActionResponse | string>> | Promise<AsyncGenerator<ActionResponse | string | Promise<ActionResponse | string>>>;
 /**
  * Factory function to create a session storage adapter.
  * Called with the session ID and environment, returns a BeamSession implementation.
@@ -383,6 +383,13 @@ export interface BeamConfig<TEnv = object> {
     auth?: AuthResolver<TEnv>;
     /** Session config - default uses cookie storage, or provide storageFactory for custom storage */
     session?: SessionConfig<TEnv>;
+    /**
+     * Set false when the app has no React islands: ctx.island() and
+     * ctx.removeIsland() then throw instead of sending island updates.
+     * Pair with beamPlugin({ islands: false }), which bundles the client without
+     * the islands runtime. @default true
+     */
+    islands?: boolean;
 }
 /**
  * Options for beam.init()

@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+## 1.7.0 — 2026-12-06
+
+- Fixed Back to a load-more or infinite-scroll list losing the pages the reader
+  loaded. When the cached preview had already restored them, the fresh server
+  response replaced the list with its first page again and the scroll jumped.
+  The loaded pages are now put back over the fresh response, without a fade.
+- Fixed infinite scroll stopping after a Back restore: the restored sentinel
+  still carried `beam-observed` from the saved HTML, so it was never observed.
+- The fresh response that follows a cached preview no longer resets the scroll
+  position or moves focus a second time; the reader stays where they are.
+  Visits also focus their target with `preventScroll`.
+- Added a session keep-alive: while the page is visible the client pings the
+  server every 25 s (and when the tab becomes visible again). No answer within
+  8 s drops the dead socket and reconnects at once, instead of letting the next
+  click hang. The server gains a `ping()` method.
+- Reconnecting starts sooner: 0.25 s, 1 s, 3 s, then the configured interval.
+- Hover preloads start only after the pointer rests on a link for 60 ms, run at
+  most three at a time, and a click on a link that is still preloading reuses
+  that response instead of loading the page twice.
+- Fixed a visit to another view of the same list (a filter or sort) deleting the
+  saved pages of the list being left, so Back showed only its first page.
+- Fixed Back jumping to the top when the fresh response arrived before the
+  restored list had scrolled into place.
+- Modals and drawers: named from their heading, Tab stays inside them, focus
+  returns to the control that opened them, and a page visit (or a return from
+  the back/forward cache) closes them and their scroll lock.
+- New `beam:visit-applied` event when a visit's page is on screen (`cached`
+  says whether it came from the visit cache); `beam:after-visit` still waits for
+  the fresh response.
+- `createBeam({ islands: false })` and `beamPlugin({ islands: false })` for apps
+  without React islands: the client bundles `@benqoder/beam/core` (no React
+  runtime) and `ctx.island()` throws. `@benqoder/beam/core` is a new export.
+- Action handlers may return a promise of an async generator; it streams like a
+  generator returned directly.
+
 ## 1.6.0 — 2026-11-08
 
 - Added the optional `@benqoder/beam/bootstrap` entry point. A separately built,

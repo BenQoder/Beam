@@ -158,6 +158,11 @@ export function beamPlugin(options = {}) {
                     __BEAM_DEV_REFRESH__: dev,
                     __BEAM_DEV__: dev,
                 },
+                // No islands: '@benqoder/beam/client' is the core runtime, without the islands
+                // runtime. An alias, so it applies before Vite's own module resolution.
+                ...(islands === false
+                    ? { resolve: { alias: [{ find: /^@benqoder\/beam\/client$/, replacement: '@benqoder/beam/core' }] } }
+                    : {}),
             };
         },
         configResolved(config) {

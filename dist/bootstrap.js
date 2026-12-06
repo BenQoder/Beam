@@ -1,4 +1,4 @@
-const v = "1.6.0", a = Symbol.for("@benqoder/beam/connection-bootstrap/v1"), E = 1e4, p = 15e3;
+const v = "1.7.0", a = Symbol.for("@benqoder/beam/connection-bootstrap/v1"), E = 1e4, p = 15e3;
 function h(e, n) {
   c()[a] === e && (c()[a] = { document: e.document, version: e.version, state: n, discard() {
   } });

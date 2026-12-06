@@ -76,6 +76,8 @@ declare function createBeamContext<TEnv>(base: {
     request: Request;
     requestContext?: Context;
     session: BeamSession;
+    /** false: the app has no React islands, so ctx.island()/removeIsland() refuse. */
+    islands?: boolean;
 }): BeamContext<TEnv>;
 declare function isAsyncGenerator(value: unknown): value is AsyncGenerator<unknown>;
 declare function getActionHandler<TEnv extends object>(actions: Record<string, ActionHandler<TEnv>>, action: string): ActionHandler<TEnv> | null;
@@ -111,6 +113,11 @@ declare class BeamServer<TEnv extends object> extends RpcTarget {
      * This enables bidirectional communication - server can push to client
      */
     registerCallback(callback: (event: string, data: unknown) => void): void;
+    /**
+     * Keep-alive round trip: the client calls this while the page is visible so an
+     * idle socket is not dropped, and to notice a dead one before a click hangs.
+     */
+    ping(): true;
     /**
      * Notify connected client (if callback registered)
      */
@@ -157,7 +164,8 @@ declare class PublicBeamServer<TEnv extends object> extends RpcTarget {
     private routeFetcher?;
     private actionFetcher?;
     private actionBasePath?;
-    constructor(secret: string, sessionConfig: SessionConfig<TEnv> | undefined, env: TEnv, request: Request, actions: Record<string, ActionHandler<TEnv>>, auth: ((request: Request, env: TEnv) => Promise<import('./types').BeamUser | null>) | undefined, routeFetcher?: RouteFetcher<TEnv>, actionFetcher?: ActionFetcher<TEnv>, actionBasePath?: string);
+    private islands;
+    constructor(secret: string, sessionConfig: SessionConfig<TEnv> | undefined, env: TEnv, request: Request, actions: Record<string, ActionHandler<TEnv>>, auth: ((request: Request, env: TEnv) => Promise<import('./types').BeamUser | null>) | undefined, routeFetcher?: RouteFetcher<TEnv>, actionFetcher?: ActionFetcher<TEnv>, actionBasePath?: string, islands?: boolean);
     /**
      * Authenticate with a token and return the authenticated API
      * This is the only method available on the public API

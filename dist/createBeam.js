@@ -512,8 +512,12 @@ function hasSetCookieHeader(response) {
  * Create a BeamContext with script(), render(), modal(), drawer() helpers
  */
 function createBeamContext(base) {
+    const { islands: islandsEnabled = true, ...context } = base;
+    const islandsDisabled = () => {
+        throw new Error('[beam] React islands are disabled for this app (createBeam({ islands: false })).');
+    };
     return {
-        ...base,
+        ...context,
         state: (idOrUpdates, value) => {
             const state = typeof idOrUpdates === 'string'
                 ? { [idOrUpdates]: value }
@@ -521,6 +525,8 @@ function createBeamContext(base) {
             return { state };
         },
         island: (idOrUpdates, props, options) => {
+            if (!islandsEnabled)
+                islandsDisabled();
             if (typeof idOrUpdates === 'string' && options) {
                 // Upsert form: create the island in options.target when missing
                 return { islandUpserts: { [idOrUpdates]: { ...options, props: props ?? {} } } };
@@ -530,7 +536,11 @@ function createBeamContext(base) {
                 : idOrUpdates;
             return { islands };
         },
-        removeIsland: (...ids) => ({ removeIslands: ids }),
+        removeIsland: (...ids) => {
+            if (!islandsEnabled)
+                islandsDisabled();
+            return { removeIslands: ids };
+        },
         json: (value) => ({ json: value }),
         event: (name, data) => ({
             event: data === undefined ? { name } : { name, data },
@@ -583,6 +593,20 @@ function createBeamContext(base) {
 function isAsyncGenerator(value) {
     return value != null && typeof value[Symbol.asyncIterator] === 'function';
 }
+/**
+ * Settle a handler's result into either one response or an async iterator of chunks.
+ * A handler may also return a Promise of an async generator (an async wrapper around a
+ * streaming action, such as tracing or auth middleware): await first, then check, so
+ * the stream is not treated as a single response value.
+ */
+async function settleActionResult(result) {
+    if (isAsyncGenerator(result))
+        return { stream: result };
+    const value = await result;
+    if (isAsyncGenerator(value))
+        return { stream: value };
+    return { value: value };
+}
 function normalizeActionResponse(value) {
     return typeof value === 'string' ? { html: value } : value;
 }
@@ -616,14 +640,14 @@ function createDirectActionStream(handler, ctx, data, action) {
     return new ReadableStream({
         async start(controller) {
             try {
-                const result = handler(ctx, data);
-                if (isAsyncGenerator(result)) {
-                    for await (const chunk of result) {
+                const settled = await settleActionResult(handler(ctx, data));
+                if ('stream' in settled) {
+                    for await (const chunk of settled.stream) {
                         controller.enqueue(normalizeActionResponse(await chunk));
                     }
                 }
                 else {
-                    controller.enqueue(normalizeActionResponse(await result));
+                    controller.enqueue(normalizeActionResponse(settled.value));
                 }
                 controller.close();
             }
@@ -654,11 +678,12 @@ async function prepareActionStream(handler, ctx, data, action) {
     let firstStep;
     try {
         result = handler(ctx, data);
-        if (!isAsyncGenerator(result)) {
-            firstStep = { normalized: normalizeActionResponse(await result) };
+        const settled = await settleActionResult(result);
+        if ('value' in settled) {
+            firstStep = { normalized: normalizeActionResponse(settled.value) };
         }
         else {
-            const iterator = result[Symbol.asyncIterator]();
+            const iterator = settled.stream[Symbol.asyncIterator]();
             firstStep = { iterator, first: await iterator.next() };
         }
     }
@@ -980,6 +1005,13 @@ class BeamServer extends RpcTarget {
         this.clientCallback = callback;
     }
     /**
+     * Keep-alive round trip: the client calls this while the page is visible so an
+     * idle socket is not dropped, and to notice a dead one before a click hangs.
+     */
+    ping() {
+        return true;
+    }
+    /**
      * Notify connected client (if callback registered)
      */
     async notify(event, data) {
@@ -997,7 +1029,7 @@ function resolveSecret(env, sessionConfig) {
     }
     return sessionConfig.secret;
 }
-async function resolveBeamRequest(c, auth, sessionConfig, cookieName, maxAge) {
+async function resolveBeamRequest(c, auth, sessionConfig, cookieName, maxAge, islands = true) {
     const user = auth ? await auth(c.req.raw, c.env) : null;
     let sessionId = null;
     let session;
@@ -1053,6 +1085,7 @@ async function resolveBeamRequest(c, auth, sessionConfig, cookieName, maxAge) {
         request: c.req.raw,
         requestContext: c,
         session,
+        islands,
     });
     let authToken = '';
     if (sessionSecret && sessionId) {
@@ -1113,6 +1146,7 @@ async function persistCookieSessionIfNeeded(c, resolved, sessionConfig, maxAge) 
  */
 export function createBeam(config) {
     const { actions, auth, session: sessionConfig } = config;
+    const islands = config.islands !== false;
     // Session defaults
     const cookieName = sessionConfig?.cookieName ?? 'beam_sid';
     const maxAge = sessionConfig?.maxAge ?? 365 * 24 * 60 * 60; // 1 year
@@ -1160,7 +1194,7 @@ export function createBeam(config) {
          */
         authMiddleware() {
             return async (c, next) => {
-                const resolved = await resolveBeamRequest(c, auth, sessionConfig, cookieName, maxAge);
+                const resolved = await resolveBeamRequest(c, auth, sessionConfig, cookieName, maxAge, islands);
                 await next();
                 await persistCookieSessionIfNeeded(c, resolved, sessionConfig, maxAge);
             };
@@ -1255,7 +1289,7 @@ export function createBeam(config) {
                         }
                     }
                 }
-                const resolved = c.get('beamResolvedRequest') ?? await resolveBeamRequest(c, auth, sessionConfig, cookieName, maxAge);
+                const resolved = c.get('beamResolvedRequest') ?? await resolveBeamRequest(c, auth, sessionConfig, cookieName, maxAge, islands);
                 const stream = await prepareActionStream(handler, resolved.ctx, data, action);
                 await persistCookieSessionIfNeeded(c, resolved, sessionConfig, maxAge);
                 return new Response(encodeBeamActionStream(stream), {
@@ -1278,7 +1312,7 @@ export function createBeam(config) {
                 }
                 try {
                     const resolved = c.get('beamResolvedRequest')
-                        ?? await resolveBeamRequest(c, auth, sessionConfig, cookieName, maxAge);
+                        ?? await resolveBeamRequest(c, auth, sessionConfig, cookieName, maxAge, islands);
                     const token = await mintAuthToken(resolved.ctx);
                     return c.json({ token });
                 }
@@ -1304,7 +1338,7 @@ export function createBeam(config) {
                     return c.text('Session secret is required for secure WebSocket connections', 500);
                 }
                 // Create PublicBeamServer - client must authenticate to get full API
-                const server = new PublicBeamServer(secret, sessionConfig, c.env, c.req.raw, actions, auth, routeFetcher, actionFetcher, actionBasePath);
+                const server = new PublicBeamServer(secret, sessionConfig, c.env, c.req.raw, actions, auth, routeFetcher, actionFetcher, actionBasePath, islands);
                 // Use capnweb to handle the RPC connection
                 return newWorkersRpcResponse(c.req.raw, server, options?.rpcOptions);
             });
@@ -1329,8 +1363,10 @@ class PublicBeamServer extends RpcTarget {
     routeFetcher;
     actionFetcher;
     actionBasePath;
-    constructor(secret, sessionConfig, env, request, actions, auth, routeFetcher, actionFetcher, actionBasePath) {
+    islands;
+    constructor(secret, sessionConfig, env, request, actions, auth, routeFetcher, actionFetcher, actionBasePath, islands = true) {
         super();
+        this.islands = islands;
         this.secret = secret;
         this.sessionConfig = sessionConfig;
         this.env = env;
@@ -1382,6 +1418,7 @@ class PublicBeamServer extends RpcTarget {
             user,
             request: this.request,
             session,
+            islands: this.islands,
         });
         // Return the authenticated BeamServer
         return new BeamServer(ctx, this.actions, this.routeFetcher, this.actionFetcher, this.actionBasePath);

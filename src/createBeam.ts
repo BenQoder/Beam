@@ -634,9 +634,15 @@ function createBeamContext<TEnv>(base: {
   request: Request
   requestContext?: Context
   session: BeamSession
+  /** false: the app has no React islands, so ctx.island()/removeIsland() refuse. */
+  islands?: boolean
 }): BeamContext<TEnv> {
+  const { islands: islandsEnabled = true, ...context } = base
+  const islandsDisabled = (): never => {
+    throw new Error('[beam] React islands are disabled for this app (createBeam({ islands: false })).')
+  }
   return {
-    ...base,
+    ...context,
     state: (idOrUpdates: string | Record<string, unknown>, value?: unknown): ActionResponse => {
       const state = typeof idOrUpdates === 'string'
         ? { [idOrUpdates]: value }
@@ -648,6 +654,7 @@ function createBeamContext<TEnv>(base: {
       props?: Record<string, unknown>,
       options?: import('./types').IslandMountOptions
     ): ActionResponse => {
+      if (!islandsEnabled) islandsDisabled()
       if (typeof idOrUpdates === 'string' && options) {
         // Upsert form: create the island in options.target when missing
         return { islandUpserts: { [idOrUpdates]: { ...options, props: props ?? {} } } }
@@ -657,7 +664,10 @@ function createBeamContext<TEnv>(base: {
         : idOrUpdates
       return { islands }
     },
-    removeIsland: (...ids: string[]): ActionResponse => ({ removeIslands: ids }),
+    removeIsland: (...ids: string[]): ActionResponse => {
+      if (!islandsEnabled) islandsDisabled()
+      return { removeIslands: ids }
+    },
     json: <T,>(value: T): ActionResponse & { json: T } => ({ json: value }),
     event: (name: string, data?: unknown): ActionResponse => ({
       event: data === undefined ? { name } : { name, data },
@@ -709,6 +719,23 @@ function isAsyncGenerator(value: unknown): value is AsyncGenerator<unknown> {
   return value != null && typeof (value as any)[Symbol.asyncIterator] === 'function'
 }
 
+type ActionChunk = ActionResponse | string | Promise<ActionResponse | string>
+
+/**
+ * Settle a handler's result into either one response or an async iterator of chunks.
+ * A handler may also return a Promise of an async generator (an async wrapper around a
+ * streaming action, such as tracing or auth middleware): await first, then check, so
+ * the stream is not treated as a single response value.
+ */
+async function settleActionResult(
+  result: unknown
+): Promise<{ value: ActionResponse | string } | { stream: AsyncIterable<ActionChunk> }> {
+  if (isAsyncGenerator(result)) return { stream: result as AsyncIterable<ActionChunk> }
+  const value = await result
+  if (isAsyncGenerator(value)) return { stream: value as AsyncIterable<ActionChunk> }
+  return { value: value as ActionResponse | string }
+}
+
 function normalizeActionResponse(value: ActionResponse | string): ActionResponse {
   return typeof value === 'string' ? { html: value } : value
 }
@@ -758,14 +785,14 @@ function createDirectActionStream<TEnv extends object>(
   return new ReadableStream<ActionResponse>({
     async start(controller) {
       try {
-        const result = handler(ctx, data)
+        const settled = await settleActionResult(handler(ctx, data))
 
-        if (isAsyncGenerator(result)) {
-          for await (const chunk of result) {
+        if ('stream' in settled) {
+          for await (const chunk of settled.stream) {
             controller.enqueue(normalizeActionResponse(await chunk))
           }
         } else {
-          controller.enqueue(normalizeActionResponse(await result))
+          controller.enqueue(normalizeActionResponse(settled.value))
         }
         controller.close()
       } catch (err) {
@@ -802,11 +829,12 @@ async function prepareActionStream<TEnv extends object>(
 
   try {
     result = handler(ctx, data)
+    const settled = await settleActionResult(result)
 
-    if (!isAsyncGenerator(result)) {
-      firstStep = { normalized: normalizeActionResponse(await result) }
+    if ('value' in settled) {
+      firstStep = { normalized: normalizeActionResponse(settled.value) }
     } else {
-      const iterator = result[Symbol.asyncIterator]()
+      const iterator = settled.stream[Symbol.asyncIterator]()
       firstStep = { iterator, first: await iterator.next() }
     }
   } catch (err) {
@@ -1155,6 +1183,14 @@ class BeamServer<TEnv extends object> extends RpcTarget {
   }
 
   /**
+   * Keep-alive round trip: the client calls this while the page is visible so an
+   * idle socket is not dropped, and to notice a dead one before a click hangs.
+   */
+  ping(): true {
+    return true
+  }
+
+  /**
    * Notify connected client (if callback registered)
    */
   async notify(event: string, data: unknown): Promise<void> {
@@ -1185,7 +1221,8 @@ async function resolveBeamRequest<TEnv extends object>(
   auth: ((request: Request, env: TEnv) => Promise<import('./types').BeamUser | null>) | undefined,
   sessionConfig: SessionConfig<TEnv> | undefined,
   cookieName: string,
-  maxAge: number
+  maxAge: number,
+  islands = true
 ): Promise<BeamResolvedRequest<TEnv>> {
   const user = auth ? await auth(c.req.raw, c.env) : null
 
@@ -1247,6 +1284,7 @@ async function resolveBeamRequest<TEnv extends object>(
     request: c.req.raw,
     requestContext: c as unknown as Context,
     session,
+    islands,
   })
 
   let authToken = ''
@@ -1323,6 +1361,7 @@ export function createBeam<TEnv extends object = object>(
   config: BeamConfig<TEnv>
 ): BeamInstance<TEnv> {
   const { actions, auth, session: sessionConfig } = config
+  const islands = config.islands !== false
 
   // Session defaults
   const cookieName = sessionConfig?.cookieName ?? 'beam_sid'
@@ -1374,7 +1413,7 @@ export function createBeam<TEnv extends object = object>(
      */
     authMiddleware(): MiddlewareHandler<{ Bindings: TEnv; Variables: BeamVariables<TEnv> }> {
       return async (c, next) => {
-        const resolved = await resolveBeamRequest(c as any, auth, sessionConfig, cookieName, maxAge)
+        const resolved = await resolveBeamRequest(c as any, auth, sessionConfig, cookieName, maxAge, islands)
         await next()
         await persistCookieSessionIfNeeded(c as any, resolved, sessionConfig, maxAge)
       }
@@ -1472,7 +1511,7 @@ export function createBeam<TEnv extends object = object>(
           }
         }
 
-        const resolved = c.get('beamResolvedRequest') ?? await resolveBeamRequest(c as any, auth, sessionConfig, cookieName, maxAge)
+        const resolved = c.get('beamResolvedRequest') ?? await resolveBeamRequest(c as any, auth, sessionConfig, cookieName, maxAge, islands)
         const stream = await prepareActionStream(handler, resolved.ctx, data, action)
         await persistCookieSessionIfNeeded(c as any, resolved, sessionConfig, maxAge)
 
@@ -1498,7 +1537,7 @@ export function createBeam<TEnv extends object = object>(
         }
         try {
           const resolved = (c.get('beamResolvedRequest' as never) as BeamResolvedRequest<TEnv> | undefined)
-            ?? await resolveBeamRequest(c as any, auth, sessionConfig, cookieName, maxAge)
+            ?? await resolveBeamRequest(c as any, auth, sessionConfig, cookieName, maxAge, islands)
           const token = await mintAuthToken(resolved.ctx)
           return c.json({ token })
         } catch {
@@ -1537,7 +1576,8 @@ export function createBeam<TEnv extends object = object>(
           auth,
           routeFetcher,
           actionFetcher,
-          actionBasePath
+          actionBasePath,
+          islands
         )
 
         // Use capnweb to handle the RPC connection
@@ -1565,6 +1605,7 @@ class PublicBeamServer<TEnv extends object> extends RpcTarget {
   private routeFetcher?: RouteFetcher<TEnv>
   private actionFetcher?: ActionFetcher<TEnv>
   private actionBasePath?: string
+  private islands: boolean
 
   constructor(
     secret: string,
@@ -1575,9 +1616,11 @@ class PublicBeamServer<TEnv extends object> extends RpcTarget {
     auth: ((request: Request, env: TEnv) => Promise<import('./types').BeamUser | null>) | undefined,
     routeFetcher?: RouteFetcher<TEnv>,
     actionFetcher?: ActionFetcher<TEnv>,
-    actionBasePath?: string
+    actionBasePath?: string,
+    islands = true
   ) {
     super()
+    this.islands = islands
     this.secret = secret
     this.sessionConfig = sessionConfig
     this.env = env
@@ -1632,6 +1675,7 @@ class PublicBeamServer<TEnv extends object> extends RpcTarget {
       user,
       request: this.request,
       session,
+      islands: this.islands,
     })
 
     // Return the authenticated BeamServer

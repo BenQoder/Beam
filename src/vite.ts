@@ -31,7 +31,9 @@ export interface BeamPluginOptions {
    * Matching files are compiled with the React JSX runtime (a
    * \/** @jsxImportSource react *\/ pragma is injected). Register the same
    * glob from application code with registerIslands(import.meta.glob(...)).
-   * Set false to disable.
+   * Set false to disable. With islands disabled, imports of
+   * '@benqoder/beam/client' resolve to '@benqoder/beam/core', so the islands
+   * runtime is not bundled.
    * @default '/app/islands/*.tsx'
    */
   islands?: string | false
@@ -233,6 +235,11 @@ export function beamPlugin(options: BeamPluginOptions = {}): Plugin {
           __BEAM_DEV_REFRESH__: dev,
           __BEAM_DEV__: dev,
         },
+        // No islands: '@benqoder/beam/client' is the core runtime, without the islands
+        // runtime. An alias, so it applies before Vite's own module resolution.
+        ...(islands === false
+          ? { resolve: { alias: [{ find: /^@benqoder\/beam\/client$/, replacement: '@benqoder/beam/core' }] } }
+          : {}),
       }
     },
 

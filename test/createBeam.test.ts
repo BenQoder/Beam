@@ -201,6 +201,29 @@ describe('createBeam server utilities', () => {
     expect(await readAll(server.call('stream'))).toEqual([{ html: 'first' }, { html: 'second' }])
   })
 
+  it('BeamServer.call streams an async wrapper that resolves to a generator', async () => {
+    const ctx = __beamCreateBeamInternals.createBeamContext({
+      env: {},
+      user: null,
+      request: new Request('https://example.com'),
+      session: new CookieSession(),
+    })
+    const stream = async function* () {
+      yield { html: 'first' }
+      yield 'second'
+    }
+    // A middleware wrapper (auth, tracing) is an async function around the real handler.
+    const server = new BeamServer(ctx, { wrapped: async (c, d) => stream() })
+    const reader = server.call('wrapped').getReader()
+    const values: any[] = []
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      values.push(value)
+    }
+    expect(values).toEqual([{ html: 'first' }, { html: 'second' }])
+  })
+
   it('BeamServer.call rejects inherited Object properties as unknown actions', () => {
     const ctx = __beamCreateBeamInternals.createBeamContext({
       env: { SESSION_SECRET: 'must-not-leak' },

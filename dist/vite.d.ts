@@ -28,7 +28,9 @@ export interface BeamPluginOptions {
      * Matching files are compiled with the React JSX runtime (a
      * \/** @jsxImportSource react *\/ pragma is injected). Register the same
      * glob from application code with registerIslands(import.meta.glob(...)).
-     * Set false to disable.
+     * Set false to disable. With islands disabled, imports of
+     * '@benqoder/beam/client' resolve to '@benqoder/beam/core', so the islands
+     * runtime is not bundled.
      * @default '/app/islands/*.tsx'
      */
     islands?: string | false;

@@ -230,6 +230,24 @@ describe('back navigation through visits', () => {
     expect(document.querySelectorAll('#list [beam-item-id]').length).toBe(1)
   })
 
+  it('keeps the loaded pages of the list being left when the next page has the same list', async () => {
+    const internals = await loadClient()
+    document.body.innerHTML = `
+      <div id="list"><div beam-item-id="1">Item 1</div><div beam-item-id="2">Item 2</div></div>
+      <button beam-load-more beam-action="loadMore" beam-target="#list"></button>
+    `
+    internals.saveScrollState('#list', 'loadMore')
+    // A filtered view of the same list: the address bar still says /list while it is applied
+    mockVisit.mockResolvedValueOnce(visitResponse('http://localhost:3000/list?sort=new', `
+      <div id="list"><div beam-item-id="9">Item 9</div></div>
+      <button beam-load-more beam-action="loadMore" beam-target="#list"></button>
+    `))
+
+    await internals.performVisit('http://localhost:3000/list?sort=new', { mode: 'visit', target: 'body', replace: false })
+
+    expect(sessionStorage.getItem('beam_scroll_/list_loadMore')).not.toBeNull()
+  })
+
   it('handles popstate to the landing entry as a visit', async () => {
     await loadClient()
     mockVisit.mockResolvedValueOnce(visitResponse('http://localhost:3000/list', '<h1>First</h1>'))
@@ -244,5 +262,298 @@ describe('back navigation through visits', () => {
 
     expect(mockVisit).toHaveBeenCalled()
     expect(document.body.textContent).toContain('First')
+  })
+})
+
+describe('revalidating a cached preview', () => {
+  const listPage = (count: number) => `
+    <main><div id="list">${Array.from({ length: count }, (_, i) => `<div beam-item-id="${i + 1}">Item ${i + 1}</div>`).join('')}
+    <button beam-load-more beam-infinite beam-action="loadMore" beam-target="#list" beam-data-offset="${count}"></button></div></main>`
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    document.body.innerHTML = ''
+    document.head.innerHTML = ''
+    sessionStorage.clear()
+    mockVisit.mockReset()
+    history.replaceState(null, '', '/list')
+    setScrollY(0)
+  })
+
+  afterEach(async () => {
+    document.body.innerHTML = ''
+    await flush()
+    delete (globalThis as any).__BEAM_DISABLE_AUTO_CONNECT__
+    vi.restoreAllMocks()
+  })
+
+  async function cacheListPage(internals: any) {
+    const link = document.createElement('a')
+    link.setAttribute('beam-visit', '')
+    link.href = 'http://localhost:3000/list'
+    document.body.append(link)
+    mockVisit.mockResolvedValueOnce(visitResponse('http://localhost:3000/list', listPage(1)))
+    await internals.prefetchVisit(link)
+  }
+
+  it('keeps every loaded page and the scroll position when the fresh Back response arrives', async () => {
+    const internals = await loadClient()
+    await cacheListPage(internals)
+    document.body.innerHTML = listPage(5)
+    internals.saveScrollState('#list', 'loadMore')
+    history.replaceState({ beamVisit: true, url: '/list', mode: 'visit', target: 'body', scrollY: 480 }, '', '/list')
+
+    let release!: (value: unknown) => void
+    mockVisit.mockReturnValueOnce(new Promise((resolve) => { release = resolve }))
+    const visit = internals.performVisit('http://localhost:3000/list', {
+      mode: 'visit', target: 'body', replace: true, preview: true, restore: true,
+    })
+    await flush()
+    expect(document.querySelectorAll('#list [beam-item-id]').length).toBe(5)
+
+    setScrollY(500) // the reader scrolled a little while the fresh response was on its way
+    ;(window.scrollTo as any).mockClear()
+    release(visitResponse('http://localhost:3000/list', listPage(1)))
+    await visit
+
+    expect(document.querySelectorAll('#list [beam-item-id]').length).toBe(5)
+    expect(document.querySelector('#list [beam-load-more]')!.getAttribute('beam-data-offset')).toBe('5')
+    expect(window.scrollTo).toHaveBeenLastCalledWith(0, 500)
+    expect((document.querySelector('#list') as HTMLElement).style.opacity).not.toBe('0')
+  })
+
+  it('returns to the saved position when the fresh response lands before the restore frame', async () => {
+    const internals = await loadClient()
+    await cacheListPage(internals)
+    document.body.innerHTML = listPage(5)
+    internals.saveScrollState('#list', 'loadMore')
+    history.replaceState({ beamVisit: true, url: '/list', mode: 'visit', target: 'body', scrollY: 480 }, '', '/list')
+
+    // Hold every frame until both responses are applied
+    const frames: FrameRequestCallback[] = []
+    ;(globalThis as any).requestAnimationFrame = (cb: FrameRequestCallback) => { frames.push(cb); return 1 }
+    mockVisit.mockResolvedValueOnce(visitResponse('http://localhost:3000/list', listPage(1)))
+    await internals.performVisit('http://localhost:3000/list', {
+      mode: 'visit', target: 'body', replace: true, preview: true, restore: true,
+    })
+    ;(window.scrollTo as any).mockClear()
+    while (frames.length) frames.shift()!(0)
+
+    expect(document.querySelectorAll('#list [beam-item-id]').length).toBe(5)
+    expect(window.scrollTo).toHaveBeenLastCalledWith(0, 480)
+  })
+
+  it('keeps the viewport and does not move focus again on a plain page', async () => {
+    const internals = await loadClient()
+    const link = document.createElement('a')
+    link.setAttribute('beam-visit', '')
+    link.href = 'http://localhost:3000/page'
+    document.body.append(link)
+    mockVisit.mockResolvedValueOnce(visitResponse('http://localhost:3000/page', '<main>Preview</main>'))
+    await internals.prefetchVisit(link)
+
+    let release!: (value: unknown) => void
+    mockVisit.mockReturnValueOnce(new Promise((resolve) => { release = resolve }))
+    const visit = internals.performVisit('http://localhost:3000/page', { mode: 'visit', target: 'body', replace: false, preview: true })
+    await flush()
+    expect(document.body.textContent).toContain('Preview')
+
+    setScrollY(900)
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    ;(window.scrollTo as any).mockClear()
+    release(visitResponse('http://localhost:3000/page', '<main>Fresh</main>'))
+    await visit
+
+    expect(document.body.textContent).toContain('Fresh')
+    expect(window.scrollTo).toHaveBeenLastCalledWith(0, 900)
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  it('focuses the new page without scrolling it', async () => {
+    const internals = await loadClient()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    mockVisit.mockResolvedValueOnce(visitResponse('http://localhost:3000/next', '<main>Next</main>'))
+    await internals.performVisit('http://localhost:3000/next', { mode: 'visit', target: 'body', replace: false })
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true })
+  })
+
+  it('observes the infinite-scroll sentinel of a restored list', async () => {
+    const observe = vi.spyOn(FakeIntersectionObserver.prototype, 'observe')
+    const internals = await loadClient()
+    document.body.innerHTML = listPage(3)
+    document.querySelector('#list [beam-infinite]')!.setAttribute('beam-observed', '')
+    internals.saveScrollState('#list', 'loadMore')
+    document.body.innerHTML = listPage(1)
+    observe.mockClear()
+
+    expect(internals.restoreScrollState(0)).toBe(true)
+    const sentinel = document.querySelector('#list [beam-infinite]')
+    expect(sentinel!.getAttribute('beam-data-offset')).toBe('3')
+    expect(observe).toHaveBeenCalledWith(sentinel)
+  })
+})
+
+describe('visit preloads', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    document.body.innerHTML = ''
+    mockVisit.mockReset()
+    history.replaceState(null, '', '/')
+  })
+
+  afterEach(async () => {
+    document.body.innerHTML = ''
+    await flush()
+    delete (globalThis as any).__BEAM_DISABLE_AUTO_CONNECT__
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  const linkTo = (path: string) => {
+    const link = document.createElement('a')
+    link.setAttribute('beam-visit', '')
+    link.href = `http://localhost:3000${path}`
+    link.textContent = path
+    document.body.append(link)
+    return link
+  }
+
+  it('a click on a link that is still preloading reuses that response', async () => {
+    const internals = await loadClient()
+    let release!: (value: unknown) => void
+    mockVisit.mockReturnValueOnce(new Promise((resolve) => { release = resolve }))
+    const preload = internals.prefetchVisit(linkTo('/a'))
+    const visit = internals.performVisit('http://localhost:3000/a', { mode: 'visit', target: 'body', replace: false, preview: true })
+    release(visitResponse('http://localhost:3000/a', '<main>A</main>'))
+    await Promise.all([preload, visit])
+
+    expect(mockVisit).toHaveBeenCalledTimes(1)
+    expect(document.body.textContent).toContain('A')
+  })
+
+  it('runs at most three preloads at once', async () => {
+    const internals = await loadClient()
+    mockVisit.mockReturnValue(new Promise(() => {}))
+    for (const path of ['/1', '/2', '/3', '/4', '/5']) void internals.prefetchVisit(linkTo(path))
+    await flush()
+    expect(mockVisit).toHaveBeenCalledTimes(3)
+  })
+
+  it('preloads a hovered link only after the pointer rests on it', async () => {
+    vi.useFakeTimers()
+    await loadClient()
+    mockVisit.mockReturnValue(new Promise(() => {}))
+    const passing = linkTo('/passing')
+    const resting = linkTo('/resting')
+    passing.dispatchEvent(new MouseEvent('mouseenter'))
+    passing.dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: resting }))
+    resting.dispatchEvent(new MouseEvent('mouseenter'))
+    vi.advanceTimersByTime(59)
+    expect(mockVisit).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(mockVisit).toHaveBeenCalledTimes(1)
+    expect(mockVisit.mock.calls[0][0]).toBe('http://localhost:3000/resting')
+  })
+})
+
+describe('modal and drawer focus', () => {
+  beforeEach(() => {
+    document.body.innerHTML = ''
+    document.body.className = ''
+    mockVisit.mockReset()
+    history.replaceState(null, '', '/')
+  })
+
+  afterEach(async () => {
+    document.body.innerHTML = ''
+    await flush()
+    delete (globalThis as any).__BEAM_DISABLE_AUTO_CONNECT__
+    vi.restoreAllMocks()
+  })
+
+  it('names the modal from its heading and keeps Tab inside it', async () => {
+    const internals = await loadClient()
+    internals.openModal('<h2>Choose a size</h2><button id="a">A</button><button id="b">B</button>')
+    const dialog = document.getElementById('modal-content')!
+    expect(dialog.getAttribute('aria-labelledby')).toBe(dialog.querySelector('h2')!.id)
+
+    document.getElementById('b')!.focus()
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    document.getElementById('b')!.dispatchEvent(tab)
+    expect(tab.defaultPrevented).toBe(true)
+    expect(document.activeElement!.id).toBe('a')
+
+    const back = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    document.getElementById('a')!.dispatchEvent(back)
+    expect(document.activeElement!.id).toBe('b')
+  })
+
+  it('returns focus to the control that opened it', async () => {
+    const internals = await loadClient()
+    document.body.innerHTML = '<button id="open">Open</button>'
+    const opener = document.getElementById('open')!
+    opener.focus()
+    internals.openModal('<p>Hi</p><button>Close</button>')
+    expect(document.activeElement).not.toBe(opener)
+    internals.closeModal()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('keeps the original launcher when a drawer replaces a modal', async () => {
+    const internals = await loadClient()
+    document.body.innerHTML = '<button id="open">Open</button>'
+    const opener = document.getElementById('open')!
+    opener.focus()
+    internals.openModal('<button>In modal</button>')
+    internals.openDrawer('<button>In drawer</button>')
+    internals.closeDrawer()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('a page visit drops an open modal and its body lock', async () => {
+    const internals = await loadClient()
+    internals.openModal('<a href="/next">Next</a>')
+    expect(document.body.classList.contains('modal-open')).toBe(true)
+    let release!: (value: unknown) => void
+    mockVisit.mockReturnValueOnce(new Promise((resolve) => { release = resolve }))
+    const visit = internals.performVisit('http://localhost:3000/next', { mode: 'visit', target: 'body', replace: false })
+    // closed as soon as the visit starts, not when the next page arrives
+    expect(document.body.classList.contains('modal-open')).toBe(false)
+    expect(document.getElementById('modal-backdrop')).toBeNull()
+    release(visitResponse('http://localhost:3000/next', '<main>Next page</main>'))
+    await visit
+    expect(document.body.classList.contains('modal-open')).toBe(false)
+    expect(document.getElementById('modal-backdrop')).toBeNull()
+    expect(document.body.textContent).toContain('Next page')
+  })
+})
+
+describe('beam:visit-applied', () => {
+  afterEach(async () => {
+    document.body.innerHTML = ''
+    await flush()
+    delete (globalThis as any).__BEAM_DISABLE_AUTO_CONNECT__
+    vi.restoreAllMocks()
+  })
+
+  it('fires when the cached preview is on screen and again for the fresh page', async () => {
+    const internals = await loadClient()
+    mockVisit.mockReset()
+    history.replaceState(null, '', '/')
+    const link = document.createElement('a')
+    link.setAttribute('beam-visit', '')
+    link.href = 'http://localhost:3000/p'
+    document.body.append(link)
+    mockVisit.mockResolvedValueOnce(visitResponse('http://localhost:3000/p', '<main>Preview</main>'))
+    await internals.prefetchVisit(link)
+
+    const applied: any[] = []
+    const onApplied = (e: Event) => applied.push({ ...(e as CustomEvent).detail, text: document.body.textContent })
+    window.addEventListener('beam:visit-applied', onApplied)
+    mockVisit.mockResolvedValueOnce(visitResponse('http://localhost:3000/p', '<main>Fresh</main>'))
+    await internals.performVisit('http://localhost:3000/p', { mode: 'visit', target: 'body', replace: false, preview: true })
+    window.removeEventListener('beam:visit-applied', onApplied)
+
+    expect(applied.map((d) => [d.cached, d.text])).toEqual([[true, 'Preview'], [false, 'Fresh']])
   })
 })
